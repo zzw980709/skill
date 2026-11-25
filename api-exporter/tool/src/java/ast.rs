@@ -170,13 +170,16 @@ pub fn arg_int(annotation: Node<'_>, key: &str, src: &str) -> Option<i64> {
 }
 
 /// 修饰符里是否包含某个关键字/注解（如 `static` / `transient`）。
+///
+/// Java 的 `private`/`static`/`final` 在 tree-sitter 中是匿名关键字节点，
+/// 必须遍历全部 children；`named_children` 会跳过它们，导致 static/transient 过滤失效。
 pub fn has_modifier(node: Node<'_>, keyword: &str, src: &str) -> bool {
     let Some(modifiers) = child_of_kind(node, "modifiers") else {
         return false;
     };
     let mut cursor = modifiers.walk();
     let found = modifiers
-        .named_children(&mut cursor)
+        .children(&mut cursor)
         .any(|c| text(c, src) == keyword);
     found
 }
