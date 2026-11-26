@@ -13,6 +13,10 @@ pub struct OpenApiConfig {
     pub server_url: String,
     pub context_path: String,
     pub prepend_context_path: bool,
+    /// 写入 `x-apifox-folder` 的目录模板；`None` 时保持 Apifox 默认的 tag 分组行为。
+    pub folder_template: Option<String>,
+    /// `{project}` 占位符的值（通常是项目目录名）。
+    pub project_name: String,
 }
 
 pub fn generate(endpoints: &[Endpoint], schema: &SchemaBuilder, config: &OpenApiConfig) -> Value {
@@ -51,7 +55,13 @@ pub fn generate(endpoints: &[Endpoint], schema: &SchemaBuilder, config: &OpenApi
         }
         let entry = paths.entry(path).or_insert_with(|| Value::Object(Map::new()));
         if let Value::Object(map) = entry {
-            map.insert(method, operation(endpoint));
+            let folder = render_folder_template(
+                config.folder_template.as_deref(),
+                endpoint,
+                &config.project_name,
+                &config.context_path,
+            );
+            map.insert(method, operation(endpoint, folder.as_deref()));
         }
     }
     let paths_value = Value::Object(paths.into_iter().collect());
@@ -109,8 +119,12 @@ fn collect_refs(value: &Value, out: &mut Vec<String>) {
     }
 }
 
-fn operation(endpoint: &Endpoint) -> Value {
+fn operation(endpoint: &Endpoint, folder: Option<&str>) -> Value {
     let mut op = Map::new();
+    // Apifox 导入时优先使用 x-apifox-folder，缺失时才回退到 tags[0]。
+    if let Some(folder) = folder {
+        op.insert("x-apifox-folder".into(), json!(folder));
+    }
     if let Some(tag) = &endpoint.tag {
         if !tag.is_empty() {
             op.insert("tags".into(), json!([tag]));
@@ -213,4 +227,212 @@ fn join_context(context_path: &str, path: &str) -> String {
         return context_path.to_string();
     }
     format!("{context_path}{path}")
+}
+
+/// 展开 `--apifox-folder-template`，得到写入 `x-apifox-folder` 的目录路径。
+///
+/// 占位符：
+/// * `{project}` 项目目录名
+/// * `{tag}` 分组（`@Api(tags)` 或控制器类名）
+/// * `{controller}` 控制器类名
+/// * `{package}` 控制器包名（`.` 转 `/`）
+/// * `{module}` 业务模块：包名去掉 `controller`/`web`/`interfaces` 等结构段后的最后一段
+/// * `{context}` context-path 转成的目录名（`/v2` -> `v2`），用来区分同一服务的版本目录
+/// * `{path}` 接口路径（去掉首尾 `/`）
+///
+/// 多级目录用 `/` 分隔，空段会被丢弃；未知占位符原样保留，便于发现拼写错误。
+fn render_folder_template(
+    template: Option<&str>,
+    endpoint: &Endpoint,
+    project_name: &str,
+    context_path: &str,
+) -> Option<String> {
+    let template = template?;
+    let package = controller_package(endpoint);
+    let tag = endpoint.tag.as_deref().unwrap_or("");
+
+    let mut rendered = String::new();
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        rendered.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('}') else {
+            rendered.push_str(&rest[start..]);
+            rest = "";
+            break;
+        };
+        let key = &after[..end];
+        let replacement = match key {
+            "project" => Some(project_name.to_string()),
+            "tag" => Some(tag.to_string()),
+            "controller" => Some(endpoint.controller.clone()),
+            "package" => Some(package.replace('.', "/")),
+            "module" => Some(module_of_package(package).to_string()),
+            "context" => Some(context_segment(context_path)),
+            "path" => Some(endpoint.path.trim_matches('/').to_string()),
+            _ => None,
+        };
+        match replacement {
+            Some(value) => rendered.push_str(&value),
+            None => {
+                rendered.push('{');
+                rendered.push_str(key);
+                rendered.push('}');
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    rendered.push_str(rest);
+
+    let folder = rendered
+        .split('/')
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>()
+        .join("/");
+    if folder.is_empty() {
+        None
+    } else {
+        Some(folder)
+    }
+}
+
+/// context-path 转成单级目录名：`/v2` -> `v2`，`/api/v1` -> `api-v1`。
+fn context_segment(context_path: &str) -> String {
+    context_path.trim_matches('/').replace('/', "-")
+}
+
+fn controller_package(endpoint: &Endpoint) -> &str {
+    endpoint
+        .controller_fqn
+        .rsplit_once('.')
+        .map(|(pkg, _)| pkg)
+        .unwrap_or("")
+}
+
+/// 从控制器包名猜业务模块：去掉 `.../interfaces/controller`、`.../web` 这类结构段，
+/// 取剩下的最后一段。例如 `com.demo.order.interfaces.controller` -> `order`。
+fn module_of_package(package: &str) -> &str {
+    const STRUCTURAL: &[&str] = &[
+        "controller",
+        "controllers",
+        "web",
+        "rest",
+        "api",
+        "apis",
+        "interfaces",
+        "interface",
+        "endpoint",
+        "endpoints",
+        "http",
+    ];
+    let mut parts: Vec<&str> = package.split('.').filter(|s| !s.is_empty()).collect();
+    while let Some(last) = parts.last() {
+        if STRUCTURAL.iter().any(|s| last.eq_ignore_ascii_case(s)) {
+            parts.pop();
+        } else {
+            break;
+        }
+    }
+    parts.last().copied().unwrap_or("")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn endpoint(tag: &str, path: &str) -> Endpoint {
+        Endpoint {
+            controller: "OrderController".into(),
+            controller_fqn: "com.demo.order.OrderController".into(),
+            tag: Some(tag.into()),
+            path: path.into(),
+            ..Default::default()
+        }
+    }
+
+    fn render(template: &str, ep: &Endpoint) -> Option<String> {
+        render_folder_template(Some(template), ep, "demo-service", "")
+    }
+
+    fn render_ctx(template: &str, ep: &Endpoint, context: &str) -> Option<String> {
+        render_folder_template(Some(template), ep, "demo-service", context)
+    }
+
+    #[test]
+    fn folder_template_basic() {
+        assert_eq!(
+            render("{project}/{tag}", &endpoint("订单管理", "/orders")),
+            Some("demo-service/订单管理".into())
+        );
+    }
+
+    #[test]
+    fn folder_template_package_and_path() {
+        assert_eq!(
+            render("{package}/{path}", &endpoint("订单", "/api/orders/list")),
+            Some("com/demo/order/api/orders/list".into())
+        );
+        assert_eq!(
+            render("{module}/{tag}", &endpoint("订单", "/orders")),
+            Some("order/订单".into())
+        );
+    }
+
+    #[test]
+    fn module_skips_structural_segments() {
+        let mut ep = endpoint("订单", "/orders");
+        ep.controller_fqn = "com.demo.shop.order.interfaces.controller.OrderController".into();
+        assert_eq!(module_of_package(controller_package(&ep)), "order");
+        ep.controller_fqn = "com.demo.user.web.UserController".into();
+        assert_eq!(module_of_package(controller_package(&ep)), "user");
+        ep.controller_fqn = "OrderController".into();
+        assert_eq!(module_of_package(controller_package(&ep)), "");
+    }
+
+    #[test]
+    fn folder_template_is_normalized() {
+        // 空段丢弃，首尾斜杠不参与目录名
+        assert_eq!(
+            render("  /{tag}//{controller}/  ", &endpoint("订单", "/orders")),
+            Some("订单/OrderController".into())
+        );
+    }
+
+    #[test]
+    fn folder_template_context_version() {
+        let ep = endpoint("管理员", "/admin/customer");
+        assert_eq!(
+            render_ctx("{context}/{tag}", &ep, "/v2"),
+            Some("v2/管理员".into())
+        );
+        assert_eq!(
+            render_ctx("{context}/{tag}", &ep, "/api/v1/"),
+            Some("api-v1/管理员".into())
+        );
+        assert_eq!(render_ctx("{context}/{tag}", &ep, ""), Some("管理员".into()));
+    }
+
+    #[test]
+    fn unknown_placeholder_is_kept() {
+        assert_eq!(
+            render("{unknown}/{tag}", &endpoint("订单", "/orders")),
+            Some("{unknown}/订单".into())
+        );
+    }
+
+    #[test]
+    fn empty_template_or_empty_result_is_none() {
+        let ep = endpoint("订单", "/orders");
+        assert_eq!(render_folder_template(None, &ep, "demo", ""), None);
+        assert_eq!(render("{tag}", &endpoint("", "/orders")), None);
+    }
+
+    #[test]
+    fn operation_carries_x_apifox_folder() {
+        let op = operation(&endpoint("订单", "/orders"), Some("demo-service/订单"));
+        assert_eq!(op["x-apifox-folder"], json!("demo-service/订单"));
+        let op = operation(&endpoint("订单", "/orders"), None);
+        assert!(op.get("x-apifox-folder").is_none());
+    }
 }

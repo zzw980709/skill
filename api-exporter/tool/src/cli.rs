@@ -67,9 +67,25 @@ pub struct Args {
     #[arg(long, default_value = "AUTO_MERGE", env = "APIFOX_MODE")]
     pub apifox_mode: String,
 
-    /// 目标接口目录 ID
+    /// 目标接口目录 ID（作为根目录；配合 --apifox-folder-template 使用）
     #[arg(long)]
     pub apifox_folder: Option<u64>,
+
+    /// 自动目录模板，写入 x-apifox-folder；支持 {project}/{tag}/{controller}/{package}/{module}/{path}/{context}
+    #[arg(
+        long = "apifox-folder-template",
+        visible_alias = "apifox-folder-path",
+        value_name = "TEMPLATE"
+    )]
+    pub apifox_folder_template: Option<String>,
+
+    /// 目标数据模型目录 ID
+    #[arg(long)]
+    pub apifox_schema_folder: Option<u64>,
+
+    /// 目标模块 ID（多模块项目必须指定，否则导入默认模块）
+    #[arg(long)]
+    pub apifox_module: Option<u64>,
 
     /// 目标分支 ID
     #[arg(long)]

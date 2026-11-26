@@ -33,8 +33,22 @@ export APIFOX_TOKEN=你的系统级访问令牌
 ./target/release/api-exporter \
   --project ../sample-spring-project --profile dev \
   --apifox-project 123456 \
-  --apifox-mode AUTO_MERGE
+  --apifox-mode AUTO_MERGE \
+  --apifox-folder-template '{project}/{module}'
 ```
+
+`--apifox-folder-template` 会自动给每个接口写 `x-apifox-folder`，Apifox 导入时按路径创建/复用多级目录，不需要先查目录 ID：
+
+| 占位符 | 含义 |
+| --- | --- |
+| `{project}` | 项目目录名 |
+| `{tag}` | `@Api(tags)`，没有则控制器类名 |
+| `{module}` | 包名去掉 `controller`/`web`/`interfaces` 等结构段后的业务模块 |
+| `{controller}` | 控制器类名 |
+| `{package}` | 完整包名（`.` → `/`） |
+| `{path}` | 接口路径（去掉首尾 `/`） |
+
+有业务含义的 `@Api(tags)` 用 `'{project}/{tag}'`；按业务包分层时用 `'{project}/{module}'`。用模板时 CLI 会把 `updateFolderOfChangedEndpoint` 设为 true，重导也会移动已有接口。
 
 ## 只导出指定接口
 
@@ -100,7 +114,10 @@ EOF
 | `--apifox-token` | 或环境变量 `APIFOX_TOKEN` |
 | `--apifox-project` | 或环境变量 `APIFOX_PROJECT_ID` |
 | `--apifox-mode` | `OVERWRITE_EXISTING`/`AUTO_MERGE`/`KEEP_EXISTING`/`CREATE_NEW`（默认 `AUTO_MERGE`） |
-| `--apifox-folder` | 目标接口目录 ID |
+| `--apifox-folder` | 目标接口目录 ID（导入根目录） |
+| `--apifox-folder-template` | 自动目录模板，写入 `x-apifox-folder`，支持 `{project}/{tag}/{module}/{controller}/{package}/{path}` |
+| `--apifox-schema-folder` | 目标数据模型目录 ID |
+| `--apifox-module` | 目标模块 ID（多模块项目必填，否则进默认模块） |
 | `--apifox-branch` | 目标分支 ID |
 | `--delete-unmatched` | 同步删除源里不存在的接口/模型 |
 | `--dry-run` | 只生成文件，不推送 |

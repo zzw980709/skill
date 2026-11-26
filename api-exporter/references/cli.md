@@ -22,7 +22,10 @@
 | `--apifox-token` | `$APIFOX_TOKEN` | Apifox system token |
 | `--apifox-project` | `$APIFOX_PROJECT_ID` | Apifox project id |
 | `--apifox-mode` | `AUTO_MERGE` (`$APIFOX_MODE`) | `OVERWRITE_EXISTING` / `AUTO_MERGE` / `KEEP_EXISTING` / `CREATE_NEW` |
-| `--apifox-folder <id>` | – | target endpoint folder (`targetEndpointFolderId`) |
+| `--apifox-folder <id>` | – | target endpoint folder (`targetEndpointFolderId`), used as the import root |
+| `--apifox-folder-template <tpl>` | – | writes `x-apifox-folder` per operation; placeholders `{project}` `{tag}` `{module}` `{controller}` `{package}` `{path}` |
+| `--apifox-schema-folder <id>` | – | target model folder (`targetSchemaFolderId`) |
+| `--apifox-module <id>` | – | target module (`moduleId`); required for multi-module projects, otherwise the default module |
 | `--apifox-branch <id>` | – | target branch (`targetBranchId`) |
 | `--delete-unmatched` | off | `deleteUnmatchedResources: true` — deletes remote items missing from the scan |
 | `--dry-run` | off | generate the file, skip the Apifox push |
@@ -65,6 +68,8 @@ tag:支付
 
 - `POST https://api.apifox.com/v1/projects/{projectId}/import-openapi?locale=zh-CN`, header `X-Apifox-Api-Version: 2024-03-28`.
 - `--apifox-mode` sets both `endpointOverwriteBehavior` and `schemaOverwriteBehavior`.
+- `--apifox-folder-template` writes `x-apifox-folder` on every operation and sets `updateFolderOfChangedEndpoint: true`, so re-imports move matched endpoints to the templated folder. Apifox creates/reuses the multi-level folder path during import; no folder id is needed.
+- Without the template, Apifox groups by `tags[0]` (the tool writes `@Api(tags)` or the controller name there).
 - Honors `HTTPS_PROXY` / `https_proxy` for the request.
 - Success prints `[apifox] HTTP 200 | 新增接口 N, 更新接口 N, 忽略 N, 失败 N | 新增模型 N, 更新模型 N` and exits 0 even when some items failed — check the counters.
 - Non-2xx prints `[error] 推送失败: <raw body>` and exits 1. Common causes: invalid token, wrong project id, wrong folder/branch id, no permission.

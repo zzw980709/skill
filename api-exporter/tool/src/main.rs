@@ -92,12 +92,11 @@ fn run(args: &cli::Args) -> Result<()> {
         format!("{}://{}:{}{}", args.scheme, args.host, port, context_path)
     });
 
-    let title = args.title.clone().unwrap_or_else(|| {
-        project_dir
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "API".to_string())
-    });
+    let project_name = project_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "API".to_string());
+    let title = args.title.clone().unwrap_or_else(|| project_name.clone());
 
     // 4. 生成 OpenAPI
     let openapi_config = openapi::OpenApiConfig {
@@ -106,6 +105,8 @@ fn run(args: &cli::Args) -> Result<()> {
         server_url: server_url.clone(),
         context_path: context_path.clone(),
         prepend_context_path: args.prepend_context_path,
+        folder_template: args.apifox_folder_template.clone(),
+        project_name: project_name.clone(),
     };
     let document = openapi::generate(&endpoints, &builder, &openapi_config);
 
@@ -296,13 +297,20 @@ fn push_apifox(args: &cli::Args, token: &str, project_id: u64, json: &str) -> Re
         schema_overwrite_behavior: schema_mode,
         delete_unmatched_resources: args.delete_unmatched,
         target_endpoint_folder_id: args.apifox_folder,
+        target_schema_folder_id: args.apifox_schema_folder,
         target_branch_id: args.apifox_branch,
+        module_id: args.apifox_module,
+        // 指定目录模板时，已有接口也要跟着模板移动，否则新接口进新目录、旧接口留在原处。
+        update_folder_of_changed_endpoint: args.apifox_folder_template.is_some(),
         ..Default::default()
     };
     println!(
         "[info] 正在推送到 Apifox 项目 {} (mode={}) ...",
         project_id, args.apifox_mode
     );
+    if let Some(template) = &args.apifox_folder_template {
+        println!("[info] 接口目录模板: {template}（自动创建/复用多级目录）");
+    }
     let result = apifox::import_openapi(project_id, token, json, &options)?;
     println!("[apifox] {result}");
     if !result.success {
