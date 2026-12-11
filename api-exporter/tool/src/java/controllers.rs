@@ -468,9 +468,61 @@ fn paths_of(annotation: Node, code: &str) -> Vec<String> {
         value = ast::arg_strings(annotation, "path", code);
     }
     if value.is_empty() {
+        for key in ["value", "path"] {
+            let Some(node) = ast::arg_value_node(annotation, key, code) else {
+                continue;
+            };
+            if node.kind() == "identifier" {
+                if let Some(path) = constant_of(annotation, code, ast::text(node, code)) {
+                    value.push(path);
+                }
+            } else if node.kind() == "array_initializer" {
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor).filter(|n| n.kind() == "identifier") {
+                    if let Some(path) = constant_of(node, code, ast::text(child, code)) {
+                        value.push(path);
+                    }
+                }
+            }
+            if !value.is_empty() {
+                break;
+            }
+        }
+    }
+    if value.is_empty() {
         value.push(String::new());
     }
     value
+}
+
+/// 解析 `@PostMapping(CONST)` 里指向本类 String 常量的路径。
+fn constant_of(node: Node<'_>, code: &str, name: &str) -> Option<String> {
+    let mut parent = node.parent();
+    while let Some(p) = parent {
+        if matches!(p.kind(), "class_declaration" | "interface_declaration" | "enum_declaration") {
+            let body = p.child_by_field_name("body")?;
+            let mut cursor = body.walk();
+            for field in body.named_children(&mut cursor) {
+                if field.kind() != "field_declaration" {
+                    continue;
+                }
+                let mut fc = field.walk();
+                for declarator in field.named_children(&mut fc).filter(|n| n.kind() == "variable_declarator") {
+                    let is_named = declarator
+                        .child_by_field_name("name")
+                        .map(|n| ast::text(n, code) == name)
+                        .unwrap_or(false);
+                    if is_named {
+                        let value = declarator.child_by_field_name("value")?;
+                        return ast::first_string(value, code);
+                    }
+                }
+            }
+            return None;
+        }
+        parent = p.parent();
+    }
+    None
 }
 
 fn summary_of(method: Node, api_operation: Option<Node>, code: &str) -> Option<String> {
@@ -686,4 +738,33 @@ fn implicit_description(method: Node, name: &str, code: &str) -> Option<String> 
         .find(|a| ast::arg_string(*a, "name", code).as_deref() == Some(name))
         .and_then(|a| ast::arg_string(a, "value", code))
         .filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_from_string_constant() {
+        let code = r#"
+        public class DemoController {
+            public static final String P = "/internal/payment-slips/auto-confirm";
+            @PostMapping(P)
+            public void autoConfirm() {}
+        }
+        "#;
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_java::LANGUAGE.into())
+            .unwrap();
+        let tree = parser.parse(code, None).unwrap();
+        let annotation = ast::descendants(tree.root_node())
+            .into_iter()
+            .find(|n| n.kind() == "annotation" && ast::annotation_name(*n, code) == "PostMapping")
+            .unwrap();
+        assert_eq!(
+            paths_of(annotation, code),
+            vec!["/internal/payment-slips/auto-confirm"]
+        );
+    }
 }

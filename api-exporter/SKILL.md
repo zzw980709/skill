@@ -149,6 +149,8 @@ Apifox 导入时会按目录路径自动创建/复用多级目录，所以不需
 
 - Static analysis is not runtime verification. Scanner limitations, parse failures and incomplete schemas must be disclosed; do not invent missing types or claim all runtime routes were found.
 
+- 嵌套 DTO 的组件名是 `Outer_Inner`（如 `PaymentActivityGroupResponse_OrderProduct`），避免与同包顶层同名类冲突。重导 Apifox 会新增这类模型，旧的同名残缺模型需人工确认是否清理。
+
 - Nothing matched after filtering: path specs are exact — retry with `--list` and `'path:/prefix/**'`.
 - `ResponseEntity<Object>` and friends produce no response schema unless the method carries `@ApiResponse(response = X.class)` — expected, not a bug.
 - Full flag table, import options, and what the scanner does/does not recognize: [references/cli.md](references/cli.md).

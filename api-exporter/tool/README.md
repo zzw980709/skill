@@ -9,13 +9,13 @@
 
 | 目标 | 支持 |
 | --- | --- |
-| 类/方法路径 | `@RestController`/`@Controller`、类级 `@RequestMapping`、方法级 `@GetMapping/PostMapping/PutMapping/PatchMapping/DeleteMapping/RequestMapping`（含多值、多方法） |
+| 类/方法路径 | `@RestController`/`@Controller`、类级 `@RequestMapping`、方法级 `@GetMapping/PostMapping/PutMapping/PatchMapping/DeleteMapping/RequestMapping`（含多值、多方法、指向本类 String 常量的写法） |
 | `context-path` | 从 `src/main/resources/**/application*.yaml\|yml\|properties` 按 profile 读取 `server.servlet.context-path`（支持多文档 `spring.config.activate.on-profile`） |
 | `server.port` | 同上；用于组装 `servers.url` |
 | GET 参数 | `@RequestParam`、`@PathVariable`、`@RequestHeader`、`@ModelAttribute`/裸 DTO（**自动把 DTO 字段拍平为 query 参数**） |
 | JSON 参数 | `@RequestBody` -> `application/json`；字段名取 **`@JsonProperty`**，描述取 `@ApiModelProperty` |
 | 表单/上传 | `MultipartFile`/`@RequestPart` -> `multipart/form-data`；非 GET 的 `@ModelAttribute` -> `application/x-www-form-urlencoded` |
-| 模型 | 字段类型、`List`/`Map`/数组/枚举、泛型（`DataResponse<T>` 内联展开）、**父类字段继承**、`@NotNull` 等 required、`@ApiModelProperty(example)` |
+| 模型 | 字段类型、`List`/`Map`/数组/枚举、泛型（`DataResponse<T>` 内联展开）、**父类字段继承**、**嵌套类字段**（与同包顶层类同名时按 Java 作用域优先取嵌套类）、`@NotNull` 等 required、`@ApiModelProperty(example)` |
 | 文档 | `@Api(tags)` / `@ApiOperation(value,notes,tags)` / `@ApiImplicitParam(s)` / `@ApiResponse(response=X.class)` |
 | 响应 | 返回值类型；`ResponseEntity<Object>` 这类擦除类型回退到 `@ApiResponse(response=...)` |
 

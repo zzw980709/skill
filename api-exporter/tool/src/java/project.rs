@@ -11,7 +11,7 @@ use walkdir::WalkDir;
 
 use super::ast;
 
-const TYPE_KINDS: &[&str] = &[
+pub(crate) const TYPE_KINDS: &[&str] = &[
     "class_declaration",
     "interface_declaration",
     "enum_declaration",
@@ -109,7 +109,7 @@ impl Project {
             };
             entries.push((fqn, name));
         }
-        // 嵌套类型：只登记简单名（去掉 root 的直接子节点，避免与上面重复）
+        // 嵌套类型同时登记完整路径，避免被同包顶层同名类抢先解析
         for node in ast::descendants(root) {
             if !TYPE_KINDS.contains(&node.kind()) {
                 continue;
@@ -119,7 +119,7 @@ impl Project {
             }
             let name = type_name(node, &src.code).to_string();
             if !name.is_empty() {
-                entries.push((String::new(), name));
+                entries.push((type_fqn(node, src), name));
             }
         }
         for (fqn, simple) in entries {
@@ -130,16 +130,49 @@ impl Project {
         }
     }
 
-    /// 根据引用处的源码位置解析一个类型名，返回它所在的源文件下标。
-    pub fn resolve(&self, name: &str, from: usize) -> Option<usize> {
+    /// 解析类型名，返回源文件下标和完整路径（嵌套类含外层类名）。
+    pub fn resolve(&self, name: &str, from: usize) -> Option<(usize, String)> {
         if let Some(&i) = self.by_fqn.get(name) {
-            return Some(i);
+            return Some((i, name.to_string()));
         }
         let src = self.sources.get(from)?;
+
+        // Outer.Inner / 全限定名：按后缀匹配，优先同包
+        if name.contains('.') {
+            let suffix = format!(".{name}");
+            let mut matched: Vec<&String> = self
+                .by_fqn
+                .keys()
+                .filter(|k| *k == name || k.ends_with(&suffix))
+                .collect();
+            matched.sort();
+            let same_pkg = format!("{}.", src.package);
+            if let Some(fqn) = matched
+                .into_iter()
+                .find(|k| src.package.is_empty() || k.starts_with(&same_pkg))
+            {
+                return Some((self.by_fqn[fqn], fqn.clone()));
+            }
+            let rest = name.split_once('.').map(|(_, rest)| rest).unwrap_or(name);
+            if let Some(fqn) = src
+                .imports
+                .iter()
+                .map(|import| format!("{import}.{rest}"))
+                .find(|fqn| self.by_fqn.contains_key(fqn))
+            {
+                return Some((self.by_fqn[&fqn], fqn));
+            }
+        }
+
+        // 当前文件里的类型（尤其嵌套类）优先于同包其它文件的顶层类
+        if let Some(fqn) = self.fqn_in_source(from, name) {
+            return Some((from, fqn));
+        }
+
         for import in &src.imports {
             if import.ends_with(&format!(".{name}")) {
                 if let Some(&i) = self.by_fqn.get(import) {
-                    return Some(i);
+                    return Some((i, import.clone()));
                 }
             }
         }
@@ -149,34 +182,57 @@ impl Project {
             format!("{}.{name}", src.package)
         };
         if let Some(&i) = self.by_fqn.get(&same_pkg) {
-            return Some(i);
+            return Some((i, same_pkg));
         }
         for wildcard in &src.wildcard_imports {
-            if let Some(&i) = self.by_fqn.get(&format!("{wildcard}.{name}")) {
-                return Some(i);
+            let fqn = format!("{wildcard}.{name}");
+            if let Some(&i) = self.by_fqn.get(&fqn) {
+                return Some((i, fqn));
             }
         }
         if let Some(candidates) = self.by_simple.get(name) {
             if let Some(&i) = candidates.iter().find(|&&i| self.sources[i].package == src.package) {
-                return Some(i);
+                if let Some(fqn) = self.fqn_in_source(i, name) {
+                    return Some((i, fqn));
+                }
             }
-            return candidates.first().copied();
+            if let Some(&i) = candidates.first() {
+                if let Some(fqn) = self.fqn_in_source(i, name) {
+                    return Some((i, fqn));
+                }
+            }
         }
         None
     }
 
-    /// 在指定源文件里按简单名找回类型声明节点。
-    pub fn find_type_decl(&self, source_idx: usize, simple: &str) -> Option<Node<'_>> {
+    fn fqn_in_source(&self, idx: usize, simple: &str) -> Option<String> {
+        let mut matched: Vec<&String> = self
+            .by_fqn
+            .iter()
+            .filter(|(_, i)| **i == idx)
+            .map(|(k, _)| k)
+            .filter(|k| k.rsplit('.').next() == Some(simple))
+            .collect();
+        matched.sort_by_key(|k| std::cmp::Reverse(k.matches('.').count()));
+        matched.first().map(|k| (*k).clone())
+    }
+
+    /// 在指定源文件里按完整路径找回类型声明节点。
+    pub fn find_type_decl(&self, source_idx: usize, fqn: &str) -> Option<Node<'_>> {
         let src = self.sources.get(source_idx)?;
         let root = src.tree.root_node();
-        for decl in top_level_types(root) {
-            if type_name(decl, &src.code) == simple {
-                return Some(decl);
-            }
-        }
-        ast::descendants(root)
+        let simple = fqn.rsplit('.').next().unwrap_or(fqn);
+        let candidates: Vec<Node<'_>> = ast::descendants(root)
             .into_iter()
-            .find(|n| TYPE_KINDS.contains(&n.kind()) && type_name(*n, &src.code) == simple)
+            .filter(|n| TYPE_KINDS.contains(&n.kind()) && type_name(*n, &src.code) == simple)
+            .collect();
+        if let Some(decl) = candidates.iter().find(|n| type_fqn(**n, src) == fqn) {
+            return Some(*decl);
+        }
+        if fqn == simple {
+            return candidates.first().copied();
+        }
+        None
     }
 
     pub fn code(&self, source_idx: usize) -> &str {
@@ -197,9 +253,35 @@ pub fn type_name<'s>(decl: Node<'_>, src: &'s str) -> &'s str {
         .unwrap_or("")
 }
 
+/// 类型声明的外层类名链（不含包名），由外到内。
+pub fn type_path(decl: Node<'_>, src: &str) -> Vec<String> {
+    let mut names = vec![type_name(decl, src).to_string()];
+    let mut parent = decl.parent();
+    while let Some(node) = parent {
+        if TYPE_KINDS.contains(&node.kind()) {
+            names.push(type_name(node, src).to_string());
+        }
+        parent = node.parent();
+    }
+    names.reverse();
+    names
+}
+
+fn type_fqn(decl: Node<'_>, src: &Source) -> String {
+    let path = type_path(decl, &src.code).join(".");
+    if src.package.is_empty() {
+        path
+    } else {
+        format!("{}.{}", src.package, path)
+    }
+}
+
 fn package_of(root: Node<'_>, src: &str) -> String {
     ast::child_of_kind(root, "package_declaration")
-        .and_then(|p| ast::child_of_kind(p, "scoped_identifier"))
+        .and_then(|p| {
+            ast::child_of_kind(p, "scoped_identifier")
+                .or_else(|| ast::child_of_kind(p, "identifier"))
+        })
         .map(|n| ast::text(n, src).to_string())
         .unwrap_or_default()
 }
@@ -212,7 +294,9 @@ fn imports_of(root: Node<'_>, src: &str) -> (Vec<String>, Vec<String>) {
         if child.kind() != "import_declaration" {
             continue;
         }
-        let Some(name) = ast::child_of_kind(child, "scoped_identifier") else {
+        let Some(name) = ast::child_of_kind(child, "scoped_identifier")
+            .or_else(|| ast::child_of_kind(child, "identifier"))
+        else {
             continue;
         };
         let has_asterisk = {

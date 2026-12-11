@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 use tree_sitter::Node;
 
 use crate::java::ast;
-use crate::java::project::{type_name, Project};
+use crate::java::project::{type_path, Project};
 
 const UNWRAP: &[&str] = &["ResponseEntity", "HttpEntity", "RequestEntity", "Callable", "DeferredResult", "CompletableFuture"];
 const LIST_TYPES: &[&str] = &[
@@ -82,10 +82,6 @@ fn parse_type_args(args: Node<'_>, src: &str) -> Vec<Ty> {
         .filter(|n| n.kind() != "comment")
         .map(|n| parse_type(n, src))
         .collect()
-}
-
-fn last_segment(name: &str) -> String {
-    name.rsplit('.').next().unwrap_or(name).to_string()
 }
 
 pub struct SchemaBuilder<'a> {
@@ -167,11 +163,10 @@ impl<'a> SchemaBuilder<'a> {
         }
 
         let project = self.project;
-        let simple = last_segment(name);
-        let Some(source_idx) = project.resolve(name, from) else {
+        let Some((source_idx, fqn)) = project.resolve(name, from) else {
             return json!({});
         };
-        let Some(decl) = project.find_type_decl(source_idx, &simple) else {
+        let Some(decl) = project.find_type_decl(source_idx, &fqn) else {
             return json!({});
         };
         let code = project.code(source_idx);
@@ -179,30 +174,24 @@ impl<'a> SchemaBuilder<'a> {
             return enum_schema(decl, code);
         }
         if INLINE_BOXES.contains(&name) && !args.is_empty() {
-            return self.inline_expand(decl, source_idx, args, tyvars, depth);
+            return self.inline_expand(decl, source_idx, &fqn, args, tyvars, depth);
         }
-        self.ref_to(decl, source_idx, &simple, args, tyvars, depth)
+        self.ref_to(decl, source_idx, &fqn, args, tyvars, depth)
     }
 
     fn inline_expand(
         &mut self,
         decl: Node,
         source_idx: usize,
+        fqn: &str,
         args: &[Ty],
         tyvars: &HashMap<String, Ty>,
         depth: usize,
     ) -> Value {
         let project = self.project;
         let code = project.code(source_idx);
-        let simple = type_name(decl, code).to_string();
-        let package = &project.sources[source_idx].package;
-        let fqn = if package.is_empty() {
-            simple.clone()
-        } else {
-            format!("{package}.{simple}")
-        };
         // 内联展开同样需要防环，否则自引用的包装类会无限递归
-        let key = self.component_name(&fqn, &simple, args);
+        let key = self.component_name(fqn, &type_path(decl, code).join("_"), args);
         if !self.in_progress.insert(key.clone()) {
             return json!({ "type": "object" });
         }
@@ -213,7 +202,7 @@ impl<'a> SchemaBuilder<'a> {
         let mut props = Map::new();
         let mut required = Vec::new();
         let mut visited = HashSet::new();
-        self.collect_fields(decl, source_idx, &subst, &mut props, &mut required, &mut visited, depth + 1);
+        self.collect_fields(decl, source_idx, fqn, &subst, &mut props, &mut required, &mut visited, depth + 1);
         self.in_progress.remove(&key);
         let mut schema = json!({ "type": "object", "properties": props });
         if !required.is_empty() {
@@ -226,20 +215,14 @@ impl<'a> SchemaBuilder<'a> {
         &mut self,
         decl: Node,
         source_idx: usize,
-        simple: &str,
+        fqn: &str,
         args: &[Ty],
         tyvars: &HashMap<String, Ty>,
         depth: usize,
     ) -> Value {
         let project = self.project;
         let code = project.code(source_idx);
-        let package = &project.sources[source_idx].package;
-        let fqn = if package.is_empty() {
-            simple.to_string()
-        } else {
-            format!("{package}.{simple}")
-        };
-        let component = self.component_name(&fqn, simple, args);
+        let component = self.component_name(fqn, &type_path(decl, code).join("_"), args);
         let reference = json!({ "$ref": format!("#/components/schemas/{component}") });
         if self.components.contains_key(&component) || self.in_progress.contains(&component) {
             return reference;
@@ -253,7 +236,7 @@ impl<'a> SchemaBuilder<'a> {
         let mut props = Map::new();
         let mut required = Vec::new();
         let mut visited = HashSet::new();
-        self.collect_fields(decl, source_idx, &subst, &mut props, &mut required, &mut visited, depth + 1);
+        self.collect_fields(decl, source_idx, fqn, &subst, &mut props, &mut required, &mut visited, depth + 1);
 
         let mut schema = json!({ "type": "object", "properties": props });
         if !required.is_empty() {
@@ -264,19 +247,19 @@ impl<'a> SchemaBuilder<'a> {
         reference
     }
 
-    fn component_name(&mut self, fqn: &str, simple: &str, args: &[Ty]) -> String {
+    fn component_name(&mut self, fqn: &str, base: &str, args: &[Ty]) -> String {
         if args.is_empty() {
             if let Some(existing) = self.fqn_to_name.get(fqn) {
                 return existing.clone();
             }
-            let mut name = simple.to_string();
+            let mut name = base.to_string();
             if self.components.contains_key(&name) {
                 name = fqn.replace('.', "_");
             }
             self.fqn_to_name.insert(fqn.to_string(), name.clone());
             name
         } else {
-            let mut name = simple.to_string();
+            let mut name = base.to_string();
             for arg in args {
                 name.push('_');
                 name.push_str(&ty_name(arg));
@@ -289,6 +272,7 @@ impl<'a> SchemaBuilder<'a> {
         &mut self,
         decl: Node,
         source_idx: usize,
+        fqn: &str,
         subst: &HashMap<String, Ty>,
         props: &mut Map<String, Value>,
         required: &mut Vec<String>,
@@ -300,14 +284,7 @@ impl<'a> SchemaBuilder<'a> {
         }
         let project = self.project;
         let code = project.code(source_idx);
-        let simple = type_name(decl, code);
-        let package = &project.sources[source_idx].package;
-        let fqn = if package.is_empty() {
-            simple.to_string()
-        } else {
-            format!("{package}.{simple}")
-        };
-        if !visited.insert(fqn) {
+        if !visited.insert(fqn.to_string()) {
             return;
         }
 
@@ -316,16 +293,15 @@ impl<'a> SchemaBuilder<'a> {
             if let Some(type_node) = super_node.named_child(0) {
                 let parent_ty = parse_type(type_node, code);
                 if let Some(parent_name) = parent_ty.base_name() {
-                    let parent_simple = last_segment(parent_name);
-                    if let Some(parent_idx) = project.resolve(parent_name, source_idx) {
-                        if let Some(parent_decl) = project.find_type_decl(parent_idx, &parent_simple) {
+                    if let Some((parent_idx, parent_fqn)) = project.resolve(parent_name, source_idx) {
+                        if let Some(parent_decl) = project.find_type_decl(parent_idx, &parent_fqn) {
                             let parent_code = project.code(parent_idx);
                             let mut parent_subst = subst.clone();
                             for (p, a) in type_params(parent_decl, parent_code).iter().zip(parent_ty.args()) {
                                 parent_subst.insert(p.clone(), a.clone());
                             }
                             self.collect_fields(
-                                parent_decl, parent_idx, &parent_subst, props, required, visited, depth + 1,
+                                parent_decl, parent_idx, &parent_fqn, &parent_subst, props, required, visited, depth + 1,
                             );
                         }
                     }
@@ -539,6 +515,68 @@ fn primitive_schema(name: &str) -> Option<Value> {
 /// 供 `@ApiImplicitParam(dataType=...)` 使用。
 pub fn schema_for_simple_name(name: &str) -> Value {
     primitive_schema(name).unwrap_or_else(|| json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn nested_type_wins_over_same_package_class() {
+        let root = std::env::temp_dir().join(format!(
+            "api-exporter-nested-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let src = root.join("src/main/java/demo");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("Outer.java"),
+            "package demo; public class Outer { private java.util.List<Item> items; public static class Item { private String orderItemId; } }",
+        )
+        .unwrap();
+        fs::write(
+            src.join("Item.java"),
+            "package demo; public class Item { private String wrong; }",
+        )
+        .unwrap();
+        let other = root.join("src/main/java/other");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(
+            other.join("Use.java"),
+            "package other; import demo.Outer; public class Use { private Outer.Item item; }",
+        )
+        .unwrap();
+
+        let project = Project::scan(&root.join("src/main/java")).unwrap();
+        let outer_idx = *project.by_fqn.get("demo.Outer").unwrap();
+        let item_idx = *project.by_fqn.get("demo.Item").unwrap();
+        let use_idx = *project.by_fqn.get("other.Use").unwrap();
+        let mut builder = SchemaBuilder::new(&project);
+        let list = Ty::Generic("List".into(), vec![Ty::Simple("Item".into())]);
+
+        for (ty, from) in [
+            (list, outer_idx),
+            (Ty::Simple("Outer.Item".into()), item_idx),
+            (Ty::Simple("Outer.Item".into()), use_idx),
+        ] {
+            let schema = builder.schema_of(&ty, from, &HashMap::new());
+            let name = schema["items"]["$ref"]
+                .as_str()
+                .or_else(|| schema["$ref"].as_str())
+                .unwrap()
+                .trim_start_matches("#/components/schemas/");
+            assert_eq!(name, "Outer_Item");
+            let props = builder.components()[name]["properties"].as_object().unwrap();
+            assert!(props.contains_key("orderItemId"));
+            assert!(!props.contains_key("wrong"));
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
 }
 
 /// 判断一个类型是否“没有信息”（Object / 通配符 / void）。
