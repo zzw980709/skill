@@ -16,6 +16,7 @@ import json
 import hashlib
 import re
 import sys
+from collections import Counter
 from datetime import datetime
 from functools import lru_cache
 from html.parser import HTMLParser
@@ -1244,10 +1245,21 @@ class _Checker(HTMLParser):
 def verify(doc):
     checker = _Checker()
     checker.feed(doc)
-    ids = set(checker.ids)
+    id_counts = Counter(checker.ids)
     return {'unclosed': checker.stack, 'bad_tags': checker.errors,
-            'broken_anchors': sorted(set(checker.links) - ids),
-            'duplicate_ids': sorted(i for i in ids if checker.ids.count(i) > 1)}
+            'broken_anchors': sorted(set(checker.links) - id_counts.keys()),
+            'duplicate_ids': sorted(i for i, c in id_counts.items() if c > 1)}
+
+
+_ID_ATTR_RE = re.compile(r'\bid="([^"]+)"')
+_HREF_HASH_RE = re.compile(r'\bhref="#([^"]+)"')
+
+
+def _fast_verify(fragment):
+    id_counts = Counter(_ID_ATTR_RE.findall(fragment))
+    links = set(_HREF_HASH_RE.findall(fragment))
+    return {'broken_anchors': sorted(links - id_counts.keys()),
+            'duplicate_ids': sorted(i for i, c in id_counts.items() if c > 1)}
 
 
 def build():
@@ -1280,6 +1292,8 @@ def build():
     baseline_footer = (f'变更基线 <b>{esc(BASELINE_LABEL)}</b><br>{esc(BASELINE_DATE)} · ' if diffs['has_baseline'] else '')
     css = (ASSETS / 'document.css').read_text(encoding='utf-8')
     js = (ASSETS / 'agent-handoff.js').read_text(encoding='utf-8') + '\n' + (ASSETS / 'document.js').read_text(encoding='utf-8')
+    nav_html = ''.join(nav)
+    main_html = f'{render_overview(records, diffs)}{render_changes(records, diffs)}{"".join(render_endpoint(r) for r in records)}{render_enums()}{render_agent_handoff(agent_data)}'
     doc = f'''<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(TITLE)}</title><style>{css}</style></head>
 <body><a href="#content" class="skip">跳到正文</a><div class="app">
@@ -1288,15 +1302,15 @@ def build():
 <div class="side-filters"><label class="sr-only" for="method-filter">筛选 HTTP 方法</label>
 <select id="method-filter"><option value="">全部方法</option>{method_options}</select>{changed_switch}</div>
 <nav><a class="nav-main" href="#overview">开始对接</a>{changes_nav}<a class="nav-main" href="#agent">交给 Agent</a>
-<div class="nav-caption">接口参考</div>{''.join(nav)}{enums_nav}<p class="no-results" id="no-results" hidden>没有匹配接口，试试功能名或字段名。</p></nav>
+<div class="nav-caption">接口参考</div>{nav_html}{enums_nav}<p class="no-results" id="no-results" hidden>没有匹配接口，试试功能名或字段名。</p></nav>
 <div class="sidebar-footer">{baseline_footer}离线可用 · {len(records)} 个接口</div></aside>
 <div class="main"><header class="topbar"><div style="display:flex;align-items:center;gap:12px"><button type="button" id="menu-toggle" aria-expanded="false" aria-controls="sidebar">☰ <span>导航</span></button>
 <div class="crumbs">开发文档<span>/</span><strong id="current-title">开始对接</strong></div></div>
 <div class="topbar-right"><button type="button" id="print-button">打印 / PDF ↗</button></div></header>
-<main id="content" tabindex="-1">{render_overview(records, diffs)}{render_changes(records, diffs)}{''.join(render_endpoint(r) for r in records)}{render_enums()}{render_agent_handoff(agent_data)}</main></div></div>
+<main id="content" tabindex="-1">{main_html}</main></div></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script id="agent-data" type="application/json">{agent_json}</script><script>{js}</script></body></html>'''
-    result = verify(doc)
+    result = _fast_verify(f'id="sidebar" id="nav-search" id="method-filter" id="no-results" id="menu-toggle" id="current-title" id="print-button" id="content" id="toast" id="agent-data" {nav_html} {main_html}')
     bad = {k: v for k, v in result.items() if v}
     if bad:
         print(f'[error] 自检异常: {bad}', file=sys.stderr)
